@@ -43,7 +43,14 @@ bili安卓 / iOS 由用户选择，不能根据当前电脑系统推断。iOS �
 
 此文件优先于内置配置，版本回退成功后自动生成或覆盖，重启后生效；不修改已编译程序或仓库里的内置 JSON。目录必须允许服务进程写入；写入失败会在使用账号凭证之前报错。失败的发现或预检不覆盖已有配置。APK 只在版本预检失败时读取，不设置定时刷新。
 
-运行日服 UUID 导入的网页后端或桌面端需能访问 `itunes.apple.com` 和 `api.garupa.jp`。
+## 客户端版本缓存（日服）
+
+日服优先用上一次通过预检的客户端版本请求 `api.garupa.jp`。缓存缺失或不可读，或预检返回 `obsolete` / HTTP 412 / 426 时，才向 `itunes.apple.com` 查询并预检新版本。两种数据版本仍来自每次日服预检，不落盘。只有新版本通过预检才原子更新缓存，文件仅包含公开的 `clientVersion`，不包含 UUID 或玩家资料。
+
+- 服务端默认：工作目录下 `var/bangdream-account/jp-client-version.json`；可用 `BANGDREAM_OPTIMIZE_JP_VERSION_CONFIG` 覆盖。
+- 桌面端：用户数据目录下 `bangdream-account/jp-client-version.json`。
+
+缓存写入失败只在日志中记录，本次导入仍可继续，已验证版本也会在当前进程内复用。磁盘缓存正常时，重启后只要已保存版本仍被日服接受，即使 App Store 不可用也可继续导入。
 
 ## 部署
 

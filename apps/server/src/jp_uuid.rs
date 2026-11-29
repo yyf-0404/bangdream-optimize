@@ -14,9 +14,13 @@ pub async fn import_jp_uuid(body: Result<Json<JpUuidImportRequest>, JsonRejectio
     }
     let cards = game_data_root_for_calculation()
         .and_then(|root| BestdoriFilesystemConfig::from_root(root).cards_dir);
+    let mut importer = JpUuidImporter::new(cards);
+    if let Some(path) = super::non_empty_env("BANGDREAM_OPTIMIZE_JP_VERSION_CONFIG") {
+        importer = importer.with_version_config(path);
+    }
     trace
         .run(
-            move |permit| JpUuidImporter::new(cards).import_with_permit(request, permit),
+            move |permit| importer.import_with_permit(request, permit),
             |data| &data.player,
         )
         .await
