@@ -329,7 +329,11 @@ impl DesktopOptimizer {
             .root
             .or(info.cache_root)
             .and_then(|root| BestdoriFilesystemConfig::from_root(root).cards_dir);
-        JpUuidImporter::new(cards)
+        JpUuidImporter::new(cards).with_version_config(
+            self.player_store
+                .root()
+                .join("bangdream-account/jp-client-version.json"),
+        )
     }
 
     pub fn runtime_info(&self) -> DesktopRuntimeInfo {

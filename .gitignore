@@ -23,6 +23,7 @@ node_modules/
 *.log
 ~$*.xlsx
 
-# Automatically refreshed public CN client-version configuration
+# Automatically refreshed public client-version metadata
 /var/bangdream-account/client-version.json
+/var/bangdream-account/jp-client-version.json
 /var/bangdream-account/.client-version-*.tmp

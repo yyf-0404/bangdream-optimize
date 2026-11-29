@@ -66,33 +66,14 @@ impl VersionConfig {
     pub(crate) fn save(&self, version: &ClientVersion) -> Result<(), ImportError> {
         version.validate()?;
         let data = serde_json::to_vec_pretty(version).map_err(|_| fail("国服版本配置生成失败"))?;
-        let parent = self
-            .path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        fs::create_dir_all(parent).map_err(|error| {
-            log_config_io_error("create_directory", &error);
-            fail("无法保存国服默认版本配置，请检查配置目录的写入权限")
-        })?;
-        let temp = parent.join(format!(".client-version-{:016x}.tmp", OsRng.next_u64()));
-        let result = (|| -> std::io::Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp)?;
-            file.write_all(&data)?;
-            file.write_all(b"\n")?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&temp, &self.path)
-        })();
-        if let Err(error) = result {
-            log_config_io_error("save", &error);
-            let _ = fs::remove_file(&temp);
-            return Err(fail("无法保存国服默认版本配置，请检查配置文件的写入权限"));
-        }
-        Ok(())
+        write_version_file(&self.path, &data).map_err(|(operation, error)| {
+            log_config_io_error(operation, &error);
+            if operation == "create_directory" {
+                fail("无法保存国服默认版本配置，请检查配置目录的写入权限")
+            } else {
+                fail("无法保存国服默认版本配置，请检查配置文件的写入权限")
+            }
+        })
     }
     // APK discovery is only a fallback for configuration/preflight failure, before credentials are used.
     pub(crate) fn resolve<T>(
@@ -117,6 +98,104 @@ impl VersionConfig {
         import_stage("version_config_save", || self.save(&version))?;
         Ok((version, application))
     }
+}
+
+const JP_DEFAULT_PATH: &str = "var/bangdream-account/jp-client-version.json";
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct JpVersionConfig {
+    path: PathBuf,
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct JpVersionFile {
+    client_version: String,
+}
+
+impl Default for JpVersionConfig {
+    fn default() -> Self {
+        Self::new(JP_DEFAULT_PATH)
+    }
+}
+
+impl JpVersionConfig {
+    pub(crate) fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    pub(crate) fn load(&self) -> Result<Option<String>, ImportError> {
+        let file = match File::open(&self.path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(jp_config_io_error("open", &error)),
+        };
+        let mut data = Vec::new();
+        file.take(4097)
+            .read_to_end(&mut data)
+            .map_err(|error| jp_config_io_error("read", &error))?;
+        if data.len() > 4096 {
+            return Err(fail("日服客户端版本缓存过大"));
+        }
+        let version: JpVersionFile =
+            serde_json::from_slice(&data).map_err(|_| fail("日服客户端版本缓存格式异常"))?;
+        if !valid_jp_client_version(&version.client_version) {
+            return Err(fail("日服客户端版本缓存格式异常"));
+        }
+        Ok(Some(version.client_version))
+    }
+
+    pub(crate) fn save(&self, version: &str) -> Result<(), ImportError> {
+        if !valid_jp_client_version(version) {
+            return Err(fail("日服客户端版本缓存格式异常"));
+        }
+        let data = serde_json::to_vec_pretty(&JpVersionFile {
+            client_version: version.to_owned(),
+        })
+        .map_err(|_| fail("日服客户端版本缓存生成失败"))?;
+        write_version_file(&self.path, &data)
+            .map_err(|(operation, error)| jp_config_io_error(operation, &error))
+    }
+}
+
+pub(crate) fn valid_jp_client_version(version: &str) -> bool {
+    version.len() < 64
+        && version.split('.').count() == 3
+        && version
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn jp_config_io_error(operation: &'static str, error: &std::io::Error) -> ImportError {
+    tracing::warn!(operation, error_kind = ?error.kind(), os_error = ?error.raw_os_error(),
+        "JP import client-version cache I/O failed");
+    fail("无法读写日服客户端版本缓存")
+}
+
+fn write_version_file(path: &Path, data: &[u8]) -> Result<(), (&'static str, std::io::Error)> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| ("create_directory", error))?;
+    let temp = parent.join(format!(".client-version-{:016x}.tmp", OsRng.next_u64()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|error| ("save", error))?;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(data)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, path)
+    })();
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(("save", error));
+    }
+    Ok(())
 }
 
 fn log_config_io_error(operation: &'static str, error: &std::io::Error) {
