@@ -9,6 +9,8 @@ import {readPreferences, savePreferences} from '../../shared/preferences.js';
 const integer = n => Number(n).toLocaleString('zh-CN');
 const signed = n => `${n > 0 ? '+' : ''}${integer(n)}`;
 const judgementLabel = row => row.hit?.judgement?.toUpperCase() ?? '—';
+const CHART_LANES_SIZE = 320;
+const VERTICAL_LANES_SIZE = 48 + 7 * TIMING_LANE_STEP;
 const laneLabel = row => row.visualType==='directional' && row.width>1 && ['Left','Right'].includes(row.direction)
   ? `${row.lane}→${row.lane+(row.direction==='Left'?-1:1)*(row.width-1)}` : `${row.lane || '—'}`;
 const time = seconds => {
@@ -54,7 +56,8 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
     drafts[i].setRanges(song.ranges,{record:false});drafts[i].evaluatedKey=drafts[i].key;drafts[i].evaluatedResult=drafts[i].original.result;
   });
   const calculationPlayer=player?structuredClone(player):null;
-  let displayFps = readPreferences().timingDisplayFps === 60 ? 60 : 120;
+  const preferences = readPreferences();
+  let displayFps = preferences.timingDisplayFps === 60 ? 60 : 120;
   const displayFrames = frames => frames * displayFps / 120;
   const signedFrames = frames => signed(displayFrames(frames));
   function readFrameOffset(input) {
@@ -70,6 +73,7 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
   const noteTypes = drafts.map(() => []), typeErrors = drafts.map(() => '');
   let songIndex = 0, busy = false, initializing = true, rows = [], keyPromise;
   let chartEnd = 120, zoomPixels = 240, noteMarkers = [], pendingScroll = null;
+  let chartSvg, chartLaneScale = 1;
   const noteSkin = 'original';
   const id = `timing-plan-${++planId}`;
   const current = () => drafts[songIndex], view = () => views[songIndex];
@@ -77,9 +81,11 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
   const storageKey = () => keyPromise ??= timingPlanStorageKey(source, profileId);
   const root = el('section', 'timing-plan'); root.setAttribute('aria-label', '击打方案');
   root.dataset.noteSkin=noteSkin;
+  root.dataset.layout = preferences.timingPlanLayout === 'stacked' ? 'stacked' : 'side-by-side';
+  const verticalLayout = () => root.dataset.layout === 'side-by-side';
   const heading = el('header', 'timing-heading'), title = el('div', 'timing-heading-title'), total = el('div', 'timing-total');
   const titleText = el('h2', 'ui-section__title timing-title', '击打方案'); titleText.insertAdjacentHTML('afterbegin', designIcon('activity'));
-  const frameUnits = el('div', 'ui-segmented');
+  const frameUnits = el('div', 'ui-segmented timing-view-options');
   frameUnits.setAttribute('role', 'radiogroup'); frameUnits.setAttribute('aria-label', '帧数显示单位');
   for (const fps of [60, 120]) {
     const label = el('label'), radio = el('input');
@@ -96,7 +102,19 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
     });
     label.append(radio, document.createTextNode(`${fps} 帧/秒`)); frameUnits.append(label);
   }
-  title.append(titleText, frameUnits); heading.append(title, total);
+  const layouts = el('div', 'ui-segmented timing-view-options');
+  layouts.setAttribute('role', 'radiogroup'); layouts.setAttribute('aria-label', '击打方案布局');
+  for (const [value, text] of [['side-by-side', '左右布局'], ['stacked', '上下布局']]) {
+    const label = el('label'), radio = el('input');
+    radio.type = 'radio'; radio.name = `${id}-layout`; radio.value = value; radio.checked = value === root.dataset.layout;
+    radio.addEventListener('change', () => {
+      if (radio.checked) switchLayout(value);
+    });
+    label.append(radio, document.createTextNode(text)); layouts.append(label);
+  }
+  const viewControls = el('div', 'timing-view-controls');
+  viewControls.append(frameUnits, layouts);
+  title.append(titleText, viewControls); heading.append(title, total);
   const tabs = el('div', 'timing-tabs'); tabs.setAttribute('role', 'tablist'); tabs.setAttribute('aria-label', '歌曲谱面');
   const panel = el('div', 'timing-panel'); panel.id = `${id}-panel`;
   panel.setAttribute('role', multiple ? 'tabpanel' : 'region');
@@ -163,23 +181,34 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
       selectNote(n - 1);
     } catch (error) { locateError.textContent = error.message; locate.input.setAttribute('aria-invalid', 'true'); locate.input.focus(); }
   });
-  const zoomLabel = el('label', 'timing-zoom'), zoom = el('input');
+  const zoomControls = el('div', 'timing-zoom'), zoomLabel = el('label', '', '缩放'), zoom = el('input');
   const zoomValue = el('span', 'timing-zoom-value', '100%');
-  zoom.type = 'range'; zoom.min = '50'; zoom.max = '200'; zoom.step = '5'; zoom.value = '100';
+  const stepsPerDouble = 8;
+  const zoomPercent = () => 100 * 2 ** (zoom.valueAsNumber / stepsPerDouble);
+  // Equal slider steps represent equal zoom ratios around the 100% midpoint.
+  zoom.type = 'range'; zoom.min = -2 * stepsPerDouble; zoom.max = 2 * stepsPerDouble; zoom.step = '1'; zoom.value = '0';
+  zoom.id = `${id}-zoom`; zoomLabel.htmlFor = zoom.id;
+  zoom.title = `左右方向键按比例缩放，${stepsPerDouble} 步翻倍或减半`;
   zoom.setAttribute('aria-label', '谱面缩放');
   zoom.setAttribute('aria-valuetext', '100%');
-  zoomLabel.append(el('span', '', '缩放'), zoom, zoomValue);
+  const zoomOut = arrowButton('缩小谱面', () => { zoom.stepDown(); updateZoom(); }, true);
+  const zoomIn = arrowButton('放大谱面', () => { zoom.stepUp(); updateZoom(); });
+  for (const arrow of [zoomOut, zoomIn]) arrow.classList.add('ui-button--sm');
+  zoomControls.append(zoomOut, zoomLabel, zoom, zoomValue, zoomIn);
   let zoomFrame;
-  zoom.addEventListener('input', () => {
-    zoomValue.textContent = zoom.value + '%';
+  zoom.addEventListener('input', updateZoom);
+  function updateZoom() {
+    zoomValue.textContent = `${Math.round(zoomPercent())}%`;
     zoom.setAttribute('aria-valuetext', zoomValue.textContent);
+    zoomOut.disabled = zoom.valueAsNumber <= Number(zoom.min);
+    zoomIn.disabled = zoom.valueAsNumber >= Number(zoom.max);
     if (zoomFrame !== undefined) return;
     zoomFrame = requestAnimationFrame(() => {
       zoomFrame = undefined;
       if (!root.isConnected) return;
-      const nextPixels = 240 * Number(zoom.value) / 100;
+      const nextPixels = 240 * zoomPercent() / 100;
       const ratio = nextPixels / zoomPixels;
-      const center = chart.clientWidth / 2;
+      const center = chartExtent() / 2;
       for (const savedView of views) {
         const anchor = savedView === view() ? center : 0;
         savedView.scroll = Math.max(0, 30 + (savedView.scroll + anchor - 30) * ratio - anchor);
@@ -187,54 +216,57 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
       zoomPixels = nextPixels;
       renderChart();
     });
-  });
+  }
   const navigation = el('div', 'timing-navigation');
-  navigation.append(skillLabel, changes, zoomLabel);
+  navigation.append(skillLabel, changes, zoomControls);
   toolbar.append(navigation);
   const chartHeader = el('header', 'timing-chart-header');
   const chartTitle = el('h3', 'ui-subtitle timing-chart-title'), chartState = el('span', 'timing-chart-state');
   chartHeader.append(chartTitle, chartState);
   const overview = el('div', 'timing-overview'), overviewHeading = el('div', 'timing-overview-heading');
   const viewportLabel = el('span'), overviewTrack = el('div', 'timing-overview-track'), overviewArt = el('div', 'timing-overview-art');
+  const overviewWindow = el('div', 'timing-overview-window'); overviewWindow.setAttribute('aria-hidden', 'true');
   const scrubber = el('input', 'timing-scrubber'); scrubber.type = 'range'; scrubber.min = '0'; scrubber.max = '0'; scrubber.step = '1';
   scrubber.setAttribute('aria-label', '全曲浏览位置'); scrubber.title = '拖动定位；方向键微调，Home / End 跳到曲首或曲尾';
-  scrubber.addEventListener('input', () => { chart.scrollLeft = Number(scrubber.value); updateViewport(); });
-  let overviewWindowWidth = 0, overviewDrag;
-  function dragOverview(clientX) {
-    const {left, width} = scrubber.getBoundingClientRect();
-    const travel = width - overviewWindowWidth;
-    if (travel <= 0) return;
-    const position = Math.max(0, Math.min(1, (clientX - left - overviewDrag.offset) / travel));
-    chart.scrollLeft = position * Number(scrubber.max);
+  scrubber.addEventListener('input', () => { setChartPosition(Number(scrubber.value)); updateViewport(); });
+  let overviewWindowSize = 0, overviewTravel = 0, overviewDrag;
+  function overviewPointer(event) {
+    const {left, bottom} = scrubber.getBoundingClientRect();
+    return verticalLayout() ? bottom - event.clientY : event.clientX - left;
+  }
+  function dragOverview(point) {
+    const position = Math.max(0, Math.min(1, (point - overviewDrag.offset) / overviewTravel));
+    setChartPosition(position * Number(scrubber.max));
     updateViewport();
   }
   scrubber.addEventListener('pointerdown', event => {
     if (!event.isPrimary || event.button !== 0 || scrubber.disabled || overviewDrag) return;
-    const {left, width} = scrubber.getBoundingClientRect();
     const maximum = Number(scrubber.max);
-    if (!maximum || width <= overviewWindowWidth) return;
+    if (!maximum || overviewTravel <= 0) return;
     event.preventDefault();
-    const windowLeft = (width - overviewWindowWidth) * Number(scrubber.value) / maximum;
-    const withinWindow = event.clientX - left - windowLeft;
-    const offset = withinWindow >= 0 && withinWindow <= overviewWindowWidth ? withinWindow : overviewWindowWidth / 2;
+    const point = overviewPointer(event);
+    const windowStart = overviewTravel * Number(scrubber.value) / maximum;
+    const withinWindow = point - windowStart;
+    const offset = withinWindow >= 0 && withinWindow <= overviewWindowSize ? withinWindow : overviewWindowSize / 2;
     overviewDrag = {pointerId: event.pointerId, offset};
     scrubber.focus({preventScroll: true});
     scrubber.setPointerCapture(event.pointerId);
-    dragOverview(event.clientX);
+    dragOverview(point);
   });
   scrubber.addEventListener('pointermove', event => {
-    if (overviewDrag?.pointerId === event.pointerId) dragOverview(event.clientX);
+    if (overviewDrag?.pointerId === event.pointerId && overviewTravel > 0) dragOverview(overviewPointer(event));
   });
   scrubber.addEventListener('lostpointercapture', event => {
     if (overviewDrag?.pointerId === event.pointerId) overviewDrag = undefined;
   });
-  overviewHeading.append(el('span', '', '全曲概览'), viewportLabel);
-  overviewTrack.append(overviewArt, scrubber); overview.append(overviewHeading, overviewTrack);
+  overviewHeading.append(el('span', 'timing-overview-title', '全曲概览'), viewportLabel);
+  overviewTrack.append(overviewArt, overviewWindow, scrubber); overview.append(overviewHeading, overviewTrack);
   const chartFrame = el('div', 'timing-chart-frame'), lanes = el('div', 'timing-lanes'); lanes.setAttribute('aria-hidden', 'true');
   lanes.append(el('span', '', '轨')); for (let i = 1; i <= 7; i++) lanes.append(el('span', '', i));
-  const chart = el('div', 'timing-chart'); chart.setAttribute('aria-label', '完整谱面，可鼠标拖动或使用上方全曲概览浏览'); chart.tabIndex = 0;
+  const chart = el('div', 'timing-chart'); chart.tabIndex = 0;
   chart.addEventListener('scroll', updateViewport, {passive:true});
   let chartDrag, suppressChartClick = false;
+  const chartPointer = event => verticalLayout() ? -event.clientY : event.clientX;
   function stopChartDrag() {
     chartDrag = undefined;
     delete chart.dataset.dragging;
@@ -244,20 +276,20 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
     suppressChartClick = false;
     if (event.pointerType !== 'mouse' || event.button !== 0 || chart.dataset.canPan !== 'true'
       || !chart.firstElementChild?.contains(event.target)) return;
-    chartDrag = {pointerId: event.pointerId, startX: event.clientX, scrollLeft: chart.scrollLeft, moved: false};
+    chartDrag = {pointerId: event.pointerId, start: chartPointer(event), scroll: chartPosition(), moved: false};
     // Keep a simple click on the original note, even when the mouse is captured.
     event.target.setPointerCapture(event.pointerId);
   });
   function panChart(event) {
     if (chartDrag?.pointerId !== event.pointerId) return;
-    const distance = event.clientX - chartDrag.startX;
+    const distance = chartPointer(event) - chartDrag.start;
     if (!chartDrag.moved) {
       if (Math.abs(distance) < 4) return;
       chartDrag.moved = true;
       suppressChartClick = true;
       chart.dataset.dragging = 'true';
     }
-    chart.scrollLeft = chartDrag.scrollLeft - distance;
+    setChartPosition(chartDrag.scroll - distance);
     updateViewport();
   }
   chart.addEventListener('pointermove', panChart);
@@ -281,7 +313,7 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
   }, true);
   chart.addEventListener('keydown', event => {
     if (event.target === chart && ['Home','End'].includes(event.key)) {
-      event.preventDefault(); chart.scrollLeft = event.key === 'Home' ? 0 : chart.scrollWidth;
+      event.preventDefault(); setChartPosition(event.key === 'Home' ? 0 : chartTravel()); updateViewport();
     }
   });
   chartFrame.append(lanes, chart);
@@ -295,7 +327,10 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
   for (const [cls,text] of [['timing-moved','偏移'],['timing-original','原位置'],['timing-skill','技能区间'],['timing-range-mark','限制范围']])legend.append(el('span',cls,text));
   const typeState=el('span','timing-type-state');legend.append(typeState);
   const chartBlock = el('div', 'timing-chart-block');
-  chartBlock.append(chartHeader, toolbar, overview, chartFrame, legend);
+  const chartTools = el('div', 'timing-chart-tools'); chartTools.append(chartHeader, toolbar);
+  const chartWorkspace = el('div', 'timing-chart-workspace'); chartWorkspace.append(overview, chartFrame, legend);
+  const chartContent = el('div', 'timing-chart-content'); chartContent.append(chartWorkspace);
+  chartBlock.append(chartTools, chartContent);
   const editor = el('section', 'timing-editor'), editorHeading = el('header', 'timing-editor-heading');
   const editorTitle = el('h3', 'ui-subtitle', '按键编辑'); editorTitle.id = `${id}-editor`;
   editor.setAttribute('aria-labelledby', editorTitle.id);
@@ -348,6 +383,32 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
   };
 
   function displayed() { const d = current(); return d.result ?? d.evaluatedResult ?? d.original.result; }
+  function chartExtent() { return verticalLayout() ? chart.clientHeight : chart.clientWidth; }
+  function chartTravel() {
+    return Math.max(0, verticalLayout() ? chart.scrollHeight - chart.clientHeight : chart.scrollWidth - chart.clientWidth);
+  }
+  // A saved scroll position always measures elapsed time from the start of the chart.
+  function chartPosition(maximum = chartTravel()) {
+    const position = verticalLayout() ? maximum - chart.scrollTop : chart.scrollLeft;
+    return Math.max(0, Math.min(maximum, position));
+  }
+  function setChartPosition(position, maximum = chartTravel()) {
+    const clamped = Math.max(0, Math.min(maximum, position));
+    if (verticalLayout()) chart.scrollTop = maximum - clamped;
+    else chart.scrollLeft = clamped;
+  }
+  function switchLayout(layout) {
+    if (root.dataset.layout === layout) return;
+    const start = chartPosition(), extent = chartExtent();
+    const selected = 30 + rows[view().selected].frame / 120 * zoomPixels;
+    const anchor = selected >= start && selected <= start + extent ? selected : start + extent / 2;
+    const fraction = extent ? (anchor - start) / extent : 0.5;
+    root.dataset.layout = layout;
+    overviewDrag = undefined;
+    orientOverview();
+    renderChart({position: anchor, fraction});
+    savePreferences({timingPlanLayout: layout});
+  }
   function selectSong(index) {
     if (index === songIndex) return;
     songIndex = index;
@@ -355,7 +416,7 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
   }
   function message(text, error = false) { status.textContent = text; status.dataset.kind = error ? 'error' : 'info'; }
   function changedIndices() { return rows.filter(r => r.frame !== r.chartFrame).map(r => r.index); }
-  function scrollToFrame(frame) { chart.scrollLeft = Math.max(0, 30 + frame / 120 * zoomPixels - chart.clientWidth / 3); updateViewport(); }
+  function scrollToFrame(frame) { setChartPosition(30 + frame / 120 * zoomPixels - chartExtent() / 3); updateViewport(); }
   function selectNote(index, {focus = false, reveal = true} = {}) {
     if (!rows[index]) return;
     const previous = view().selected; view().selected = index;
@@ -375,7 +436,11 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
     const selected = index === view().selected;
     marker.classList.toggle('is-selected', selected); marker.setAttribute('aria-pressed', selected); marker.setAttribute('tabindex', selected ? '0' : '-1');
     marker.querySelector('text')?.remove();
-    if (selected) svgShape('text', {x:0, y:timingNoteBounds(row).y-5, 'text-anchor':'middle'}, `#${row.number}${row.frame === row.chartFrame ? '' : ` ${signedFrames(row.frame - row.chartFrame)}`}`, marker);
+    if (selected) {
+      const bounds = timingNoteBounds(row), vertical = verticalLayout();
+      chartLabel(`#${row.number}${row.frame === row.chartFrame ? '' : ` ${signedFrames(row.frame - row.chartFrame)}`}`,
+        vertical ? bounds.x + bounds.width + 5 : 0, vertical ? 0 : bounds.y - 5, {'text-anchor':'middle'}, marker);
+    }
     if(selected)marker.parentNode?.append(marker);
   }
   function jumpChanged(direction) {
@@ -507,26 +572,57 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
       } catch (error) { fieldError.textContent = error.message; target.setAttribute('aria-invalid', 'true'); target.focus(); }
     };
   }
-  function renderChart() {
+  function chartLabel(text, x, y, attrs, parent) {
+    const label = svgShape('text', {x, y, ...attrs}, text, parent);
+    if (verticalLayout()) orientChartLabel(label, x, y);
+    return label;
+  }
+  function orientChartLabel(label, x, y) {
+    label.setAttribute('transform', `translate(${x} ${y}) rotate(90) scale(${1 / chartLaneScale} 1) translate(${-x} ${-y})`);
+  }
+  function renderChart(anchor) {
     const draft = current(), evaluation = displayed(), px = zoomPixels;
+    const vertical = verticalLayout();
     chartEnd = rows.reduce((last, row) => Math.max(last, row.chartFrame, row.frame), 0) + 120;
-    const lastFrame = chartEnd, width = Math.max(640, lastFrame / 120 * px + 60);
-    const svg = svgShape('svg', {width, height:320, viewBox:`0 0 ${width} 320`}); noteMarkers = [];
-    svg.style.width = `${width}px`; // Override the shared icon sizing without scaling the whole chart down.
+    const lastFrame = chartEnd, length = Math.max(640, lastFrame / 120 * px + 60);
+    const [width, height] = vertical ? [VERTICAL_LANES_SIZE, length] : [length, CHART_LANES_SIZE];
+    const svg = svgShape('svg', {width, height, viewBox:`0 0 ${width} ${height}`}); noteMarkers = [];
+    const timeAxis = vertical ? svgShape('svg', {class:'timing-time-axis', width:'100%', height:length, 'aria-hidden':'true'}) : null;
+    // Scale the lanes to the available width while keeping time at the chosen zoom.
+    if (vertical) {
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.style.width = '100%';
+      svg.style.height = `${length}px`;
+      timeAxis.style.height = `${length}px`;
+    } else {
+      svg.style.width = `${length}px`;
+    }
+    chart.setAttribute('aria-label', vertical ? '完整谱面，时间从下往上，可拖动或使用全曲概览浏览'
+      : '完整谱面，可鼠标拖动或使用全曲概览浏览');
     svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', `完整七轨谱面 · ${rows.length} 个按键`);
-    const shape = (tag, attrs, text, parent = svg) => svgShape(tag, attrs, text, parent);
+    // Invert the horizontal view's clockwise rotation so client artwork faces up.
+    const plot = vertical ? svgShape('g', {transform:`matrix(0 -1 1 0 0 ${length})`}, undefined, svg) : svg;
+    const shape = (tag, attrs, text, parent = plot) => svgShape(tag, attrs, text, parent);
     const x = f => 30 + f / 120 * px, y = lane => 48 + (Math.max(1, lane) - 1) * TIMING_LANE_STEP, events = evaluation.skillEvents ?? [];
+    const laneEdge = vertical ? VERTICAL_LANES_SIZE : 291;
     for (const start of events.filter(e => e.kind === 'start')) {
       const end = events.find(e => e.kind === 'end' && e.index === start.index), right = Math.min(lastFrame, end?.lastInputFrame ?? lastFrame);
       if (right < start.firstInputFrame) continue;
-      shape('rect', {x:x(start.firstInputFrame), y:5, width:Math.max(1, x(right) - x(start.firstInputFrame)), height:286, class:'plan-skill-area'});
-      for (const frame of [start.firstInputFrame, right]) shape('line', {x1:x(frame), x2:x(frame), y1:5, y2:291, class:'plan-skill-boundary'});
-      shape('text', {x:x(start.firstInputFrame) + 7, y:22, class:'plan-skill-label', 'data-start':x(start.firstInputFrame), 'data-end':x(right)}, `技能 ${start.index + 1}`);
+      shape('rect', {x:x(start.firstInputFrame), y:5, width:Math.max(1, x(right) - x(start.firstInputFrame)), height:laneEdge - 5, class:'plan-skill-area'});
+      for (const frame of [start.firstInputFrame, right]) shape('line', {x1:x(frame), x2:x(frame), y1:5, y2:laneEdge, class:'plan-skill-boundary'});
+      chartLabel(`技能 ${start.index + 1}`, x(start.firstInputFrame) + 7, vertical ? 5 : 22,
+        {class:'plan-skill-label', 'data-start':x(start.firstInputFrame), 'data-end':x(right)}, plot);
     }
-    for (let lane = 1; lane <= 7; lane++) shape('line', {x1:0, x2:width, y1:y(lane), y2:y(lane), class:'plan-lane'});
+    for (let lane = 1; lane <= 7; lane++) shape('line', {x1:0, x2:length, y1:y(lane), y2:y(lane), class:'plan-lane'});
     for (let second = 0; second <= lastFrame / 120; second++) {
-      shape('line', {x1:x(second * 120), x2:x(second * 120), y1:32, y2:291, class:'plan-grid'});
-      shape('text', {x:x(second * 120), y:309, class:'plan-axis', 'text-anchor':'middle'}, time(second));
+      const tick = x(second * 120);
+      shape('line', {x1:tick, x2:tick, y1:32, y2:laneEdge, class:'plan-grid'});
+      if (timeAxis) {
+        svgShape('text', {x:'100%', dx:-6, y:length - tick, class:'plan-axis', 'text-anchor':'end', 'dominant-baseline':'middle'},
+          time(second).split('.')[0], timeAxis);
+      } else {
+        chartLabel(time(second), tick, 309, {class:'plan-axis', 'text-anchor':'middle'}, plot);
+      }
     }
     const connections=shape('g',{'aria-hidden':'true'}),guides=shape('g',{'aria-hidden':'true'}),notes=shape('g',{class:'plan-note-layer'});
     for (const edge of draft.original.input.constraints ?? []) {
@@ -560,51 +656,85 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
       noteMarkers.push(marker); updateMarker(row.index);
       marker.addEventListener('click', () => selectNote(row.index, {reveal:false}));
       marker.addEventListener('keydown', event => {
-        if (['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) {
-          event.preventDefault(); selectNote(event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, row.index + (event.key === 'ArrowRight' ? 1 : -1))), {focus:true});
+        const earlier = vertical ? 'ArrowDown' : 'ArrowLeft', later = vertical ? 'ArrowUp' : 'ArrowRight';
+        if ([earlier,later,'Home','End'].includes(event.key)) {
+          event.preventDefault(); selectNote(event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : Math.max(0, Math.min(rows.length - 1, row.index + (event.key === later ? 1 : -1))), {focus:true});
         } else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectNote(row.index, {focus:true, reveal:false}); }
       });
     }
     updateMarker(view().selected);
     stopChartDrag();
-    pendingScroll = view().scroll; chart.replaceChildren(svg); updateViewport();
+    chartSvg = svg;
+    if (timeAxis) {
+      const drawing = el('div', 'timing-chart-drawing');
+      drawing.append(svg, timeAxis);
+      chart.replaceChildren(drawing);
+    } else chart.replaceChildren(svg);
+    pendingScroll = anchor ? anchor.position - chartExtent() * anchor.fraction : view().scroll;
+    updateViewport();
   }
   function renderOverview() {
-    const svg = svgShape('svg', {viewBox:'0 0 1000 28', preserveAspectRatio:'none', 'aria-hidden':'true'}), events = displayed().skillEvents ?? [];
+    const svg = svgShape('svg', {preserveAspectRatio:'none', 'aria-hidden':'true'}), events = displayed().skillEvents ?? [];
+    const marks = svgShape('g', {}, undefined, svg);
     const x = frame => frame / chartEnd * 1000;
     for (const start of events.filter(event => event.kind === 'start')) {
       const end = events.find(event => event.kind === 'end' && event.index === start.index);
-      svgShape('rect', {x:x(start.firstInputFrame), y:3, width:Math.max(1, x(end?.lastInputFrame ?? chartEnd) - x(start.firstInputFrame)), height:22, class:'overview-skill'}, undefined, svg);
+      svgShape('rect', {x:x(start.firstInputFrame), y:3, width:Math.max(1, x(end?.lastInputFrame ?? chartEnd) - x(start.firstInputFrame)), height:22, class:'overview-skill'}, undefined, marks);
     }
     for (const row of rows) {
-      if (row.frame !== row.chartFrame) svgShape('line', {x1:x(row.frame), x2:x(row.frame), y1:10, y2:22, class:'overview-shift'}, undefined, svg);
+      if (row.frame !== row.chartFrame) svgShape('line', {x1:x(row.frame), x2:x(row.frame), y1:10, y2:22, class:'overview-shift'}, undefined, marks);
     }
     for (const range of current().ranges) {
       const frame = rows[range.noteIndex].chartFrame;
-      svgShape('circle', {cx:x(frame), cy:6, r:2, class:'overview-limit'}, undefined, svg);
+      svgShape('circle', {cx:x(frame), cy:6, r:2, class:'overview-limit'}, undefined, marks);
     }
-    overviewArt.replaceChildren(svg); updateViewport();
+    overviewArt.replaceChildren(svg); orientOverview(); updateViewport();
+  }
+  function orientOverview() {
+    const vertical = verticalLayout(), svg = overviewArt.firstElementChild;
+    scrubber.setAttribute('aria-orientation', vertical ? 'vertical' : 'horizontal');
+    svg.setAttribute('viewBox', vertical ? '0 0 28 1000' : '0 0 1000 28');
+    if (vertical) svg.firstElementChild.setAttribute('transform', 'matrix(0 -1 1 0 0 1000)');
+    else svg.firstElementChild.removeAttribute('transform');
   }
   function updateViewport() {
-    if (!chart.clientWidth) return;
-    if (pendingScroll !== null) { chart.scrollLeft = pendingScroll; pendingScroll = null; }
-    view().scroll = chart.scrollLeft; updateSkillLabels();
-    const maximum = Math.max(0, chart.scrollWidth - chart.clientWidth);
+    const size = chartExtent(), width = chart.clientWidth;
+    if (!width || !size) return;
+    const maximum = chartTravel();
+    if (pendingScroll !== null) { setChartPosition(pendingScroll, maximum); pendingScroll = null; }
+    const position = chartPosition(maximum);
+    if (verticalLayout()) {
+      const laneScale = chartSvg.clientWidth / VERTICAL_LANES_SIZE;
+      if (laneScale && chartLaneScale !== laneScale) {
+        // Match the note sprites along both axes and keep the labels unscaled.
+        chartLaneScale = laneScale;
+        chart.style.setProperty('--timing-lane-scale', laneScale);
+        for (const label of chartSvg.querySelectorAll('.plan-note text')) {
+          orientChartLabel(label, Number(label.getAttribute('x')), Number(label.getAttribute('y')));
+        }
+      }
+    }
+    view().scroll = position; updateSkillLabels(position);
     chart.dataset.canPan = String(maximum > 0);
-    scrubber.max = maximum; scrubber.value = chart.scrollLeft; scrubber.disabled = !maximum;
-    const first = Math.max(0, (chart.scrollLeft - 30) / zoomPixels), last = Math.min(chartEnd / 120, (chart.scrollLeft + chart.clientWidth - 30) / zoomPixels);
+    scrubber.max = maximum; scrubber.value = position; scrubber.disabled = !maximum;
+    const first = Math.max(0, (position - 30) / zoomPixels), last = Math.min(chartEnd / 120, (position + size - 30) / zoomPixels);
     viewportLabel.textContent = `${time(first)}–${time(Math.max(first, last))} / ${time(chartEnd / 120)}`;
     scrubber.setAttribute('aria-valuetext', `可见 ${time(first)} 至 ${time(Math.max(first, last))}，全曲 ${time(chartEnd / 120)}`);
-    const fraction = chart.scrollWidth ? Math.min(1, chart.clientWidth / chart.scrollWidth) : 1;
-    const width = overviewTrack.clientWidth;
-    overviewWindowWidth = Math.min(width, Math.max(16, width * fraction));
-    overviewTrack.style.setProperty('--viewport-width', `${overviewWindowWidth}px`);
+    const fraction = size / (size + maximum);
+    const extent = verticalLayout() ? overviewTrack.clientHeight : overviewTrack.clientWidth;
+    overviewWindowSize = Math.min(extent, Math.max(16, extent * fraction));
+    overviewTravel = extent - overviewWindowSize;
+    overviewTrack.style.setProperty('--viewport-size', `${overviewWindowSize}px`);
+    overviewTrack.style.setProperty('--viewport-start', `${maximum ? overviewTravel * position / maximum : 0}px`);
   }
-  function updateSkillLabels() {
+  function updateSkillLabels(position) {
     // Keep the active band's title legible when its start scrolls out of view.
+    const vertical = verticalLayout();
     for (const label of chart.querySelectorAll('.plan-skill-label')) {
-      const left = Math.max(Number(label.dataset.start) + 7, chart.scrollLeft + 7);
-      label.setAttribute('x', left); label.style.visibility = left + 45 <= Number(label.dataset.end) ? 'visible' : 'hidden';
+      const start = Math.max(Number(label.dataset.start) + 7, position + 7);
+      label.setAttribute('x', start);
+      if (vertical) orientChartLabel(label, start, Number(label.getAttribute('y')));
+      label.style.visibility = start + (vertical ? 14 : 45) <= Number(label.dataset.end) ? 'visible' : 'hidden';
     }
   }
   function renderDetails() {
@@ -689,6 +819,7 @@ export function createHitTimingPlan(source, {songLabel = id => `歌曲 ${id}`, g
     if (root.isConnected) updateViewport(); else resizeObserver.disconnect();
   });
   resizeObserver.observe(chart);
+  resizeObserver.observe(overviewTrack);
   root.dataset.noteTypes='loading';
   void Promise.allSettled(drafts.map(async (draft,i)=>{
     const {songId,difficulty}=draft.original;

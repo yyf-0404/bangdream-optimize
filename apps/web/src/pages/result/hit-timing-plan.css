@@ -15,7 +15,8 @@
   --note-right: var(--color-note-right);
   --note-right-edge: var(--color-note-right-edge);
   --overview-height: var(--space-28);
-  --viewport-width: var(--space-20);
+  --viewport-size: var(--space-20);
+  --viewport-start: 0px;
   min-width: 0;
   margin-block-start: var(--space-24);
   padding-block-start: var(--space-20);
@@ -92,7 +93,7 @@
 #result-design .timing-tab-state { color: var(--color-warning); font-size: var(--text-xs); }
 
 #result-design .timing-panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-20); min-width: 0; }
-#result-design .timing-chart-block { min-width: 0; }
+#result-design :is(.timing-chart-block, .timing-chart-content, .timing-toolbar) { min-width: 0; }
 #result-design :is(.timing-chart-header, .timing-navigation) {
   display: flex;
   align-items: center;
@@ -103,6 +104,29 @@
 #result-design .timing-chart-header { align-items: baseline; }
 #result-design .timing-chart-title { color: var(--color-text); font-size: var(--text-base); overflow-wrap: anywhere; }
 #result-design .timing-chart-state { color: var(--color-warning); font-size: var(--text-sm); }
+#result-design .timing-view-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4) var(--space-16);
+}
+#result-design .timing-view-options {
+  padding: 0;
+  border-radius: 0;
+  border-block-end: 1px solid var(--color-border);
+  background: transparent;
+}
+#result-design .timing-view-options > label {
+  margin-block-end: -1px;
+  border-block-end: 2px solid transparent;
+  border-radius: 0;
+  white-space: nowrap;
+}
+#result-design .timing-view-options > label:has(input:checked) {
+  border-block-end-color: var(--color-primary-selected);
+  background: transparent;
+  box-shadow: none;
+}
 #result-design :is(.timing-chart-state, .timing-type-state):empty { display: none; }
 #result-design .timing-toolbar { padding-block: var(--space-8) var(--space-12); }
 #result-design .timing-inline-field { display: flex; align-items: center; gap: var(--space-8); min-width: 0; }
@@ -118,7 +142,14 @@
   font-size: var(--text-sm);
 }
 #result-design .timing-zoom input { inline-size: 12ch; min-block-size: var(--control-height-md); accent-color: var(--color-primary-selected); }
-#result-design .timing-zoom-value { min-inline-size: 4ch; text-align: end; font-variant-numeric: tabular-nums; }
+#result-design .timing-zoom > button { flex: none; }
+#result-design .timing-zoom-value {
+  flex: none;
+  inline-size: calc(3ch + 1em);
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 #result-design .timing-arrow.is-backwards svg { transform: rotate(180deg); }
 #result-design .timing-change-nav {
@@ -172,6 +203,7 @@ body:has(#result-design .timing-plan .bo-select-trigger[aria-expanded=true]) :is
 #result-design .overview-skill { fill: var(--plan-skill); opacity: .16; }
 #result-design .overview-shift { stroke: var(--color-primary); stroke-width: 1.5; opacity: .7; }
 #result-design .overview-limit { fill: var(--plan-confirmed); }
+#result-design .timing-overview-window { display: none; }
 #result-design .timing-scrubber {
   appearance: none;
   position: absolute;
@@ -187,11 +219,12 @@ body:has(#result-design .timing-plan .bo-select-trigger[aria-expanded=true]) :is
   touch-action: none;
 }
 #result-design .timing-scrubber:active { cursor: grabbing; }
+#result-design .timing-scrubber:disabled { cursor: default; }
 #result-design .timing-scrubber::-webkit-slider-runnable-track { height: var(--overview-height); background: transparent; }
 #result-design .timing-scrubber::-moz-range-track { height: var(--overview-height); background: transparent; }
 #result-design .timing-scrubber::-webkit-slider-thumb {
   appearance: none;
-  width: var(--viewport-width);
+  width: var(--viewport-size);
   height: var(--overview-height);
   box-sizing: border-box;
   border: 0;
@@ -201,12 +234,71 @@ body:has(#result-design .timing-plan .bo-select-trigger[aria-expanded=true]) :is
 }
 #result-design .timing-scrubber::-moz-range-thumb {
   box-sizing: border-box;
-  width: var(--viewport-width);
+  width: var(--viewport-size);
   height: var(--overview-height);
   border: 0;
   border-inline: 2px solid var(--plan-skill);
   border-radius: 0;
   background: color-mix(in srgb, var(--plan-surface) 55%, transparent);
+}
+#result-design .timing-plan[data-layout=side-by-side] {
+  --vertical-chart-height: clamp(26rem, 70vh, 50rem);
+  --vertical-chart-width: clamp(17rem, 38.5vh, 26.6rem);
+  --vertical-overview-width: var(--space-32);
+  --vertical-time-axis-width: calc(var(--space-32) + var(--space-4));
+  --vertical-workspace-width: calc(var(--vertical-chart-width) + var(--vertical-overview-width) + var(--space-8));
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-chart-content {
+  width: 100%;
+  max-inline-size: var(--vertical-workspace-width);
+  margin-inline: auto;
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-chart-workspace {
+  display: grid;
+  grid-template-columns: var(--vertical-overview-width) minmax(0, 1fr);
+  grid-template-rows: auto var(--vertical-chart-height) calc(var(--space-28) + 2px) auto;
+  column-gap: var(--space-8);
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-overview { display: contents; }
+#result-design .timing-plan[data-layout=side-by-side] .timing-overview-heading {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-block-size: var(--control-height-touch);
+  align-items: center;
+  margin-block-end: 0;
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-overview-title {
+  color: var(--color-heading);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-overview-track {
+  grid-column: 1;
+  grid-row: 2;
+  height: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 0;
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-overview-window {
+  display: block;
+  position: absolute;
+  inset-inline: 0;
+  inset-block: auto var(--viewport-start);
+  block-size: var(--viewport-size);
+  box-sizing: border-box;
+  border-block: 2px solid var(--plan-skill);
+  background: color-mix(in srgb, var(--plan-surface) 55%, transparent);
+  pointer-events: none;
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-scrubber {
+  height: 100%;
+  opacity: 0;
+  writing-mode: vertical-lr;
+  direction: rtl;
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-overview-track:has(.timing-scrubber:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 /* Match the SVG drawing's lane spacing and height. */
@@ -233,8 +325,59 @@ body:has(#result-design .timing-plan .bo-select-trigger[aria-expanded=true]) :is
   scrollbar-color: var(--color-border-strong) var(--color-surface-muted);
 }
 #result-design .timing-chart svg { display: block; max-width: none; min-width: 100%; height: 320px; }
-#result-design .timing-chart > svg { user-select: none; }
-#result-design .timing-chart[data-can-pan="true"] > svg { cursor: grab; }
+#result-design .timing-plan[data-layout=side-by-side] .timing-chart-frame {
+  grid-column: 2;
+  grid-row: 2 / 4;
+  flex-direction: column-reverse;
+  border-block: 0;
+  border-inline: 1px solid var(--color-border);
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-lanes {
+  display: grid;
+  grid-template-columns: 31fr repeat(7, 34fr) 17fr var(--vertical-time-axis-width);
+  width: 100%;
+  padding: 0;
+  overflow-y: hidden;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  border-inline-end: 0;
+  border-block: 1px solid var(--color-border);
+  background: var(--color-surface-subtle);
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-lanes::after {
+  content: '';
+  grid-column: -2 / -1;
+  grid-row: 1;
+  border-inline-start: 1px solid var(--color-border);
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-lanes > span {
+  position: static;
+  height: var(--space-28);
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-chart {
+  --timing-lane-scale: 1;
+  flex: none;
+  block-size: var(--vertical-chart-height);
+  border-block-start: 1px solid var(--color-border);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+#result-design .timing-chart-drawing {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--vertical-time-axis-width);
+}
+#result-design .timing-time-axis {
+  border-inline-start: 1px solid var(--color-border);
+  background: var(--color-surface-subtle);
+}
+#result-design .timing-plan[data-layout=side-by-side] .plan-note > :is(.plan-glyph, .plan-hit-target, .plan-selection, .plan-shift-mark) {
+  transform: scaleX(var(--timing-lane-scale));
+  transform-origin: 0 0;
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-key-legend svg { transform: rotate(-90deg); }
+#result-design .timing-chart svg { user-select: none; }
+#result-design .timing-chart[data-can-pan="true"] > :is(svg, .timing-chart-drawing) { cursor: grab; }
 #result-design .timing-chart[data-dragging="true"] :is(svg, .plan-note) { cursor: grabbing; }
 #result-design .plan-lane {stroke:var(--line);stroke-width:1}
 #result-design .plan-grid {stroke:var(--line);stroke-width:1;stroke-dasharray:2 5;opacity:.65}
@@ -278,6 +421,10 @@ body:has(#result-design .timing-plan .bo-select-trigger[aria-expanded=true]) :is
   padding-block-start: var(--space-8);
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-legend {
+  grid-column: 2;
+  grid-row: 4;
 }
 #result-design .timing-legend > span:not(.timing-type-state) { display: inline-flex; align-items: center; gap: var(--space-4); white-space: nowrap; }
 #result-design .timing-key-legend svg { width: var(--space-24); height: var(--space-20); flex: none; overflow: visible; }
@@ -439,7 +586,21 @@ body:has(#result-design .timing-plan .bo-select-trigger[aria-expanded=true]) :is
 #result-design .timing-list-lane { margin-inline-start: var(--space-6); color: var(--color-text-secondary); font-size: var(--text-xs); }
 #result-design .timing-empty { padding-block: var(--space-8); color: var(--color-text-secondary); font-size: var(--text-sm); }
 
-#result-design .timing-records { border-block-start: 1px solid var(--color-border); }
+#result-design .timing-plan[data-layout=side-by-side] .timing-chart-tools { border-block-end: 1px solid var(--color-border); }
+#result-design .timing-plan[data-layout=side-by-side] .timing-panel[role=tabpanel]
+  :is(.timing-chart-title, .timing-chart-header:has(.timing-chart-state:empty)) { display: none; }
+#result-design .timing-plan[data-layout=side-by-side] .timing-panel[role=tabpanel]
+  .timing-chart-header:has(.timing-chart-state:empty) + .timing-toolbar { grid-column: 1 / -1; }
+#result-design .timing-plan[data-layout=side-by-side] .timing-note-details {
+  padding: var(--space-12);
+  background: var(--color-surface-subtle);
+}
+#result-design .timing-plan[data-layout=side-by-side] :is(.timing-comparison, .timing-range-heading, .timing-range-form) {
+  max-inline-size: none;
+}
+#result-design .timing-plan[data-layout=side-by-side] .timing-apply-actions { justify-content: space-between; }
+
+#result-design .timing-records { grid-column: 1 / -1; border-block-start: 1px solid var(--color-border); }
 #result-design .timing-plan details > summary {
   min-height: var(--control-height-lg);
   padding-block: var(--space-10);
@@ -455,11 +616,47 @@ body:has(#result-design .timing-plan .bo-select-trigger[aria-expanded=true]) :is
 #result-design .timing-chart:focus-visible { outline-offset: calc(-1 * var(--focus-ring-width)); }
 
 @container timing-plan (min-width: 900px) {
-  #result-design .timing-edit-layout { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
-  #result-design .timing-list {
+  #result-design .timing-plan[data-layout=stacked] .timing-edit-layout { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+  #result-design .timing-plan[data-layout=stacked] .timing-list {
     align-self: stretch;
     padding-block-start: 0;
     padding-inline-start: var(--space-24);
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--color-border);
+  }
+  #result-design .timing-plan[data-layout=side-by-side] :is(.timing-heading, .timing-tabs, .timing-panel) {
+    max-inline-size: calc(var(--vertical-workspace-width) + var(--space-24) + 40rem);
+    margin-inline: auto;
+  }
+  #result-design .timing-plan[data-layout=side-by-side] .timing-panel {
+    grid-template-columns: minmax(0, min(45%, var(--vertical-workspace-width))) minmax(0, 1fr);
+    gap: var(--space-12) var(--space-24);
+  }
+  #result-design .timing-plan[data-layout=side-by-side] .timing-chart-block { display: contents; }
+  #result-design .timing-plan[data-layout=side-by-side] .timing-chart-tools {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: fit-content(13rem) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-16);
+    padding-block-end: var(--space-10);
+  }
+  #result-design .timing-plan[data-layout=side-by-side] .timing-toolbar { padding: 0; }
+  #result-design .timing-plan[data-layout=side-by-side] .timing-navigation {
+    display: grid;
+    grid-template-columns: minmax(0, 17rem) minmax(0, 22rem) minmax(max-content, 1fr);
+    column-gap: var(--space-12);
+  }
+  #result-design .timing-plan[data-layout=side-by-side] .timing-shift-picker { flex: 1; }
+  #result-design .timing-plan[data-layout=side-by-side] .timing-navigation :is(.bo-select, .ui-select) {
+    flex: 1;
+    width: 0;
+  }
+  #result-design .timing-plan[data-layout=side-by-side] .timing-edit-layout {
+    min-width: 0;
+    grid-template-rows: auto 1fr auto;
+    padding-block-start: 0;
+    padding-inline-start: var(--space-20);
     border-block-start: 0;
     border-inline-start: 1px solid var(--color-border);
   }
@@ -483,6 +680,8 @@ body:has(#result-design .timing-plan .bo-select-trigger[aria-expanded=true]) :is
 
 @media (pointer: coarse) {
   #result-design .timing-plan { --overview-height: var(--control-height-touch); }
+  #result-design .timing-plan[data-layout=side-by-side] { --vertical-overview-width: var(--control-height-touch); }
+  #result-design .timing-view-options > label { min-height: var(--control-height-touch); }
   #result-design .timing-plan :is(.ui-button, .ui-input, .ui-select, summary) { min-height: var(--control-height-touch); }
   #result-design :is(.timing-range-heading, .timing-zoom input) { min-height: var(--control-height-touch); }
   #result-design .timing-arrow { width: var(--control-height-touch); }
