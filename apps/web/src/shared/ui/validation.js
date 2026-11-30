@@ -1,5 +1,21 @@
 const FIELD_VALIDATION_CLASS = 'input-validation-message';
 
+export function firstInvalidCalculationField(form) {
+  // The workbench also hosts independent editors. Their drafts are validated
+  // when applied; the solver uses the settings already saved to the profile.
+  return Array.from(form?.elements ?? []).find(field => field.willValidate && !field.validity.valid
+    && !field.closest('dialog, .card-add-card, [data-page-panel="result"]'));
+}
+
+export function fieldValidationError(field) {
+  const label = field.labels?.[0];
+  const name = field.getAttribute('aria-label') || label?.querySelector('span')?.textContent.trim()
+    || label?.textContent.trim() || field.placeholder || field.name || field.id || '计算参数';
+  if (field.validity.rangeOverflow) return new Error(`${name}当前为 ${field.value}，上限为 ${field.max}`);
+  if (field.validity.rangeUnderflow) return new Error(`${name}当前为 ${field.value}，下限为 ${field.min}`);
+  return new Error(`${name}：${field.validationMessage}`);
+}
+
 function resolveInput(input) {
   return input instanceof HTMLInputElement || input instanceof HTMLSelectElement ? input : null;
 }

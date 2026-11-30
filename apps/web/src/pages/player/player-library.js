@@ -61,7 +61,7 @@ export function createPlayerView({elements,readPlayer,writePlayer,getProfileId,g
  function item(player,id){
   const level=player.areaItem[id]?.level||0,max=maxAreaItemLevel(id),card=el('div','item'),art=el('div','item-art');art.append(assetImage(itemArtUrls(id,player.server),'',areaItemLabel(id))||el('span'));card.append(art);
   const name=el('div','item-name',areaItemLabel(id));name.title=areaItemLabel(id);const record=recordWithFix('areaItems','areaItemsFix',id),rate=Object.fromEntries(['performance','technique','visual'].map(key=>[key,level?Number(serverScopedValue(record?.[key]?.[String(level)]))||0:0]));card.append(name,el('p','item-rate','+'+formatAreaItemRate(rate)));
-  const control=el('div','level-control'),input=el('input');input.type='number';input.min=0;input.max=max;input.step=1;input.value=level;input.setAttribute('aria-label',areaItemLabel(id)+'等级');
+  const control=el('div','level-control'),input=el('input');input.id='area-item-level-'+id;input.type='number';input.min=0;input.max=max;input.step=1;input.value=level;input.setAttribute('aria-label',areaItemLabel(id)+'等级');
   const change=value=>{input.value=Math.max(0,Math.min(max,value));updateAreaItem(id,{level:Number(input.value)});};
   const down=btn('−',()=>change(Number(input.value)-1),''),up=btn('+',()=>change(Number(input.value)+1),'');down.disabled=level===0;up.disabled=level===max;down.setAttribute('aria-label','降低'+areaItemLabel(id)+'等级');up.setAttribute('aria-label','提高'+areaItemLabel(id)+'等级');control.append(down,input,up);input.onchange=()=>{if(input.reportValidity())change(Number(input.value));};
   card.append(control,el('span','level-caption'+(level===max?' is-max':''),level===0?'未配置':level===max?'已满级':'上限 '+max));return card;

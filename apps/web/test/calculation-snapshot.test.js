@@ -17,6 +17,25 @@ function harness({ensureCore=async()=>({}),calculate=async()=>({scoringRevision:
   return {state,elements,actions,writes,renders,errors,navigations,getPlayer:()=>player,setScope:value=>{player.eventAvailableCardsOnly=value;},setTiming:value=>{player.hitTiming=value;},edit:()=>{player.cardList[1].skillLevel=2;}};
 }
 
+test('recalculate ignores editor drafts, while invalid calculation fields identify their limits', async () => {
+  let runs = 0;
+  const h = harness({calculate: async () => { runs++; return {scoringRevision:SCORING_REVISION,totalScore:42}; }});
+  const overflow = {
+    willValidate:true, validity:{valid:false,rangeOverflow:true}, value:'5', max:'4',
+    getAttribute:()=>'示例道具等级', closest:()=>null,
+  };
+  const form = {elements:[{...overflow,closest:selector=>selector.includes('.card-add-card') ? {} : null}]};
+  h.elements.form = form;
+  await h.actions.handleCalculate({target:{},preventDefault(){assert.fail('editor handles its own submission');}});
+  assert.equal(runs,0);
+  await h.actions.handleCalculate({target:form,preventDefault(){}});
+  assert.equal(runs,1);
+  form.elements.push(overflow);
+  await h.actions.handleCalculate({target:form,preventDefault(){}});
+  assert.deepEqual(h.errors.map(e=>e.message),['示例道具等级当前为 5，上限为 4']);
+  assert.equal(runs,1);
+});
+
 test('timing and ordinary Medley calculations use separate caches and submit the effective option',async()=>{
   let dialogOpen = false;
   const calls=[],h=harness({hasOpenDialog:()=>dialogOpen,eventRecord:{eventType:'medley'},initialPlayer:{activityMode:'medley'},calculate:async input=>{calls.push(input);return input.options?.hitTiming?timingResult(calls.length):{scoringRevision:SCORING_REVISION,totalScore:calls.length};}});

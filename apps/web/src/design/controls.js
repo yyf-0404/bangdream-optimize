@@ -1,4 +1,4 @@
-import {revealValidationError} from '../shared/ui/validation.js';
+import {fieldValidationError, revealValidationError} from '../shared/ui/validation.js';
 import {designFragment} from './approved/templates.js';
 import {liveMarkup} from './approved/live-template.js';
 import {calculationMarkup} from './approved/calculation-template.js';
@@ -19,10 +19,11 @@ export function mountDesignControls({root,parameters,legacy,getPlayer,writePlaye
  const live=designFragment('activity-live');live.className='bo-section pc-section';hydrateDesignIcons(live);
  root.querySelector('#bo-bonuses').after(live);
  document.querySelector('#controls').addEventListener('submit',e=>{
+  if(e.target!==e.currentTarget)return;
   const invalid=[parameters,live].filter(section=>!section.hidden).flatMap(section=>[...section.querySelectorAll('input,select')]).find(input=>!input.disabled&&!input.checkValidity());
   if(!invalid)return;
   e.preventDefault();e.stopImmediatePropagation();
-  revealValidationError(new Error(invalid.validationMessage), {field:invalid, activatePage:page=>document.querySelector(`[data-page=${page}]`)?.click()});
+  revealValidationError(fieldValidationError(invalid), {field:invalid, activatePage:page=>document.querySelector(`[data-page=${page}]`)?.click()});
  },true);
  let signature='',calcSignature='',calcShape='';
  const save=(path,value)=>{const player=structuredClone(getPlayer()),keys=path.split('.'),last=keys.pop();let target=player;for(const key of keys)target=target[key]??=(/^[0-9]+$/.test(key)?[]:{});target[last]=value;writePlayer(player);renderForms(player);};

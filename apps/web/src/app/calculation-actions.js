@@ -1,5 +1,5 @@
 import {validationError, validateAt} from '../domain/validation-error.js';
-import {revealValidationError, clearValidationReveal} from '../shared/ui/validation.js';
+import {revealValidationError, clearValidationReveal, firstInvalidCalculationField, fieldValidationError} from '../shared/ui/validation.js';
 import { confirmDialog } from '../shared/ui/confirm.js';
 import {copyImageToClipboard} from '../shared/ui/clipboard.js';
 import {renderResultImage, offerResultImage} from '../pages/result/result-image.js';
@@ -264,14 +264,15 @@ export function createCalculationActions({
   }
 
   async function handleCalculate(event) {
+    if (event.target && event.target !== elements.form) return;
     event.preventDefault();
     if (isCalculating) {
       return;
     }
     clearValidationReveal();
-    if (elements.form?.checkValidity && !elements.form.checkValidity()) {
-      const firstInvalid = elements.form.querySelector('input:invalid,select:invalid,textarea:invalid');
-      const error = new Error(firstInvalid?.validationMessage || '请补全标出的计算参数');
+    const firstInvalid = firstInvalidCalculationField(elements.form);
+    if (firstInvalid) {
+      const error = fieldValidationError(firstInvalid);
       revealValidationError(error, {activatePage, field: firstInvalid});
       setError(error);
       return;
